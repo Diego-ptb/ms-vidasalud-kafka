@@ -1,0 +1,114 @@
+server:
+  port: 8092
+  error:
+    include-message: always
+
+spring:
+  application:
+    name: ms-vidasalud-kafka
+
+  kafka:
+    # Los tres brokers. Es una lista de arranque, no de uso: el cliente se
+    # conecta a uno, descubre el resto del cluster y desde ahi habla con el
+    # lider de cada particion. Van los tres para que el arranque no dependa
+    # de que uno concreto este vivo.
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092,localhost:9093,localhost:9094}
+
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      # all: el lider espera el acuse de todas las replicas sincronizadas.
+      # Es mas lento que 1, pero un evento confirmado no se pierde aunque el
+      # lider caiga justo despues. Para auditoria eso no es negociable.
+      acks: all
+      retries: 3
+      properties:
+        # Evita duplicados si un reintento llega dos veces al broker.
+        enable.idempotence: true
+        # Con idempotencia activa, mas de 5 peticiones en vuelo romperia el
+        # orden dentro de la particion.
+        max.in.flight.requests.per.connection: 5
+        # Agrupa mensajes unos milisegundos antes de enviar: menos viajes de
+        # red a cambio de una latencia minima.
+        linger.ms: 10
+        spring.json.add.type.headers: false
+
+    consumer:
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      # ErrorHandlingDeserializer envuelve al de JSON: si un mensaje viene
+      # corrupto, el fallo llega al error handler como un evento mas en vez de
+      # matar al consumidor y dejar la particion detenida.
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      # earliest: un consumidor nuevo lee el topico desde el principio. Para
+      # auditoria es lo correcto: no queremos huecos en el historial.
+      auto-offset-reset: earliest
+      # El commit lo hace el contenedor despues de procesar, no un temporizador.
+      # Asi un evento no queda marcado como leido antes de haberse procesado.
+      enable-auto-commit: false
+      properties:
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
+        spring.json.trusted.packages: cl.duoc.vidasalud.kafka.streaming.events
+        spring.json.use.type.headers: false
+        # Cuantos eventos trae como maximo en cada vuelta. Un lote pequeno
+        # evita que el consumidor tarde mas que max.poll.interval.ms y el
+        # cluster lo expulse del grupo creyendolo caido.
+        max.poll.records: 50
+
+    listener:
+      # El contenedor confirma el offset despues de procesar el lote.
+      ack-mode: batch
+      # Una hebra por consumidor. Subirlo a 3 haria que esta misma instancia
+      # atienda las tres particiones en paralelo.
+      concurrency: 1
+
+vidasalud:
+  # ---------------------------------------------------------------------------
+  # Topologia de streaming, centralizada en un unico lugar.
+  #
+  # Los parametros de cada topico no son iguales porque los dos flujos no
+  # sirven para lo mismo. Ver StreamingProperties.
+  # ---------------------------------------------------------------------------
+  streaming:
+    appointments-events:
+      nombre: ${KAFKA_TOPIC_EVENTS:appointments.events}
+      particiones: 3
+      replicas: 3
+      # Fuente de verdad de lo que paso: se borra por antiguedad.
+      cleanup-policy: delete
+      # 7 dias.
+      retention-ms: 604800000
+
+    audit-timeline:
+      nombre: ${KAFKA_TOPIC_AUDIT:audit.timeline}
+      particiones: 3
+      replicas: 3
+      # compact conserva el ultimo evento de cada clave; delete evita que
+      # crezca sin limite.
+      cleanup-policy: compact,delete
+      # 30 dias: una auditoria se consulta meses despues.
+      retention-ms: 2592000000
+
+    # Dos grupos independientes: cada uno recibe todos los eventos del topico
+    # al que se suscribe y lleva sus propios offsets.
+    grupos:
+      reporteria: ${KAFKA_GROUP_REPORT:vidasalud-reporteria}
+      auditoria: ${KAFKA_GROUP_AUDIT:vidasalud-auditoria}
+
+    dlt-suffix: .DLT
+    max-reintentos: 3
+    espera-reintento-ms: 1000
+
+  # Microservicio de dominio al que se entrega el trabajo que llega por los
+  # topicos. El evento lo consume el streaming; el negocio lo ejecuta el
+  # duenio de los datos.
+  downstream:
+    appointments: ${MS_APPOINTMENTS_URL:http://localhost:8081}
+
+  internal-key: ${INTERNAL_KEY:vidasalud-internal}
+  internal-key-enabled: ${INTERNAL_KEY_ENABLED:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
