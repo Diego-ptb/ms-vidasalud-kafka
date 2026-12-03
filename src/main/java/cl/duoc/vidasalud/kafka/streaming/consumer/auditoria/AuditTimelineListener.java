@@ -66,7 +66,8 @@ public class AuditTimelineListener {
      */
     @KafkaListener(
             topics = "${vidasalud.streaming.audit-timeline.nombre}${vidasalud.streaming.dlt-suffix}",
-            groupId = "${vidasalud.streaming.grupos.auditoria}-dlt")
+            groupId = "${vidasalud.streaming.grupos.auditoria}-dlt",
+            containerFactory = "dltListenerContainerFactory")
     public void recibirDelDlt(@Payload(required = false) AuditEventDto evento,
                               @Header(name = KafkaHeaders.OFFSET, required = false) Long offset) {
 

@@ -1,6 +1,8 @@
 package cl.duoc.vidasalud.kafka.config;
 
 import org.apache.kafka.clients.admin.AdminClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -12,6 +14,9 @@ import org.springframework.kafka.core.KafkaAdmin;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.core.ProducerFactory;
 import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.kafka.support.converter.ByteArrayJsonMessageConverter;
+import org.springframework.kafka.support.converter.RecordMessageConverter;
+import org.springframework.util.backoff.FixedBackOff;
 
 /**
  * Clientes de Kafka, construidos a partir de lo definido en application.yml.
@@ -25,6 +30,8 @@ import org.springframework.kafka.listener.DefaultErrorHandler;
  */
 @Configuration
 public class KafkaInfraConfig {
+
+    private static final Logger log = LoggerFactory.getLogger(KafkaInfraConfig.class);
 
     // ------------------------------------------------------------- productor
 
@@ -46,7 +53,23 @@ public class KafkaInfraConfig {
     }
 
     /**
-     * Fabrica de contenedores de los @KafkaListener.
+     * Conversion de los bytes recibidos al DTO de cada flujo.
+     *
+     * Es la pieza que permite que cada topico lleve un tipo distinto. Un
+     * JsonDeserializer tendria que saber de antemano a que clase convertir y
+     * solo admite un tipo por defecto; este converter deduce el tipo de la
+     * firma del metodo anotado con @KafkaListener.
+     *
+     * Por eso el consumidor de appointments.events recibe AtencionEventDto y
+     * el de audit.timeline recibe AuditEventDto, sin configurar nada mas.
+     */
+    @Bean
+    RecordMessageConverter jsonRecordConverter() {
+        return new ByteArrayJsonMessageConverter();
+    }
+
+    /**
+     * Fabrica de contenedores de los @KafkaListener de los topicos de trabajo.
      *
      * Aqui se enchufa el manejo de errores: los consumidores no saben que
      * existen reintentos ni topicos DLT, y asi su codigo solo contiene la
@@ -60,16 +83,55 @@ public class KafkaInfraConfig {
     ConcurrentKafkaListenerContainerFactory<String, Object> kafkaListenerContainerFactory(
             ConsumerFactory<String, Object> consumerFactory,
             DefaultErrorHandler errorHandler,
+            RecordMessageConverter converter,
             KafkaProperties propiedades) {
 
         ConcurrentKafkaListenerContainerFactory<String, Object> factory =
                 new ConcurrentKafkaListenerContainerFactory<>();
 
         factory.setConsumerFactory(consumerFactory);
+        factory.setRecordMessageConverter(converter);
         factory.setCommonErrorHandler(errorHandler);
 
         Integer concurrencia = propiedades.getListener().getConcurrency();
         factory.setConcurrency(concurrencia == null ? 1 : concurrencia);
+
+        return factory;
+    }
+
+    /**
+     * Fabrica aparte para los consumidores de los topicos DLT.
+     *
+     * Usa un manejador que registra el fallo y sigue, SIN reenviar a otro DLT.
+     * Con la fabrica normal, un evento que falla en la DLT se reenviaria a una
+     * DLT de la DLT, y de ahi a otra: una cascada de topicos basura que ademas
+     * oculta el problema original.
+     *
+     * Un evento que ya esta en la DLT llego al final de su camino. Lo unico
+     * que corresponde es dejar constancia.
+     */
+    @Bean
+    ConcurrentKafkaListenerContainerFactory<String, Object> dltListenerContainerFactory(
+            ConsumerFactory<String, Object> consumerFactory,
+            RecordMessageConverter converter) {
+
+        ConcurrentKafkaListenerContainerFactory<String, Object> factory =
+                new ConcurrentKafkaListenerContainerFactory<>();
+
+        factory.setConsumerFactory(consumerFactory);
+        factory.setRecordMessageConverter(converter);
+
+        // Sin reintentos y sin reenvio: se registra y se avanza el offset.
+        DefaultErrorHandler soloRegistrar = new DefaultErrorHandler(
+                (registro, excepcion) -> log.error(
+                        "No se pudo procesar un evento ya descartado. topico={} particion={} "
+                        + "offset={} clave={} motivo={}",
+                        registro.topic(), registro.partition(), registro.offset(),
+                        registro.key(), excepcion.getMessage()),
+                new FixedBackOff(0L, 0L));
+
+        factory.setCommonErrorHandler(soloRegistrar);
+        factory.setConcurrency(1);
 
         return factory;
     }

@@ -35,10 +35,18 @@ spring:
 
     consumer:
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      # ErrorHandlingDeserializer envuelve al de JSON: si un mensaje viene
-      # corrupto, el fallo llega al error handler como un evento mas en vez de
-      # matar al consumidor y dejar la particion detenida.
-      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      # Se reciben bytes crudos y la conversion a JSON la hace un
+      # RecordMessageConverter en la fabrica de contenedores.
+      #
+      # No se usa JsonDeserializer porque cada topico lleva un DTO distinto:
+      # el deserializador tendria que saber de antemano a que clase convertir,
+      # y solo admite un tipo por defecto. El converter, en cambio, deduce el
+      # tipo de la firma del @KafkaListener.
+      #
+      # Ventaja adicional: deserializar bytes nunca falla, asi que un mensaje
+      # corrupto llega al error handler como un evento mas en vez de matar al
+      # consumidor y dejar la particion detenida.
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
       # earliest: un consumidor nuevo lee el topico desde el principio. Para
       # auditoria es lo correcto: no queremos huecos en el historial.
       auto-offset-reset: earliest
@@ -46,9 +54,6 @@ spring:
       # Asi un evento no queda marcado como leido antes de haberse procesado.
       enable-auto-commit: false
       properties:
-        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
-        spring.json.trusted.packages: cl.duoc.vidasalud.kafka.streaming.events
-        spring.json.use.type.headers: false
         # Cuantos eventos trae como maximo en cada vuelta. Un lote pequeno
         # evita que el consumidor tarde mas que max.poll.interval.ms y el
         # cluster lo expulse del grupo creyendolo caido.

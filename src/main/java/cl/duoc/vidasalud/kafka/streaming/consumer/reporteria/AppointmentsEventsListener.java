@@ -82,7 +82,8 @@ public class AppointmentsEventsListener {
      */
     @KafkaListener(
             topics = "${vidasalud.streaming.appointments-events.nombre}${vidasalud.streaming.dlt-suffix}",
-            groupId = "${vidasalud.streaming.grupos.reporteria}-dlt")
+            groupId = "${vidasalud.streaming.grupos.reporteria}-dlt",
+            containerFactory = "dltListenerContainerFactory")
     public void recibirDelDlt(@Payload(required = false) AtencionEventDto evento,
                               @Header(name = KafkaHeaders.OFFSET, required = false) Long offset) {
 
